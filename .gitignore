@@ -1,0 +1,44 @@
+# Build outputs
+/base.apk
+/aligned.apk
+/pandamp.apk
+/compiled.zip
+/classes.dex
+/classlist.txt
+/classes/
+/dexout/
+/gen/
+
+# Signing keys
+*.jks
+*.keystore
+
+# Archives and snapshots
+*.apk
+*.apk.idsig
+*.dex
+*.class
+*.log
+*.miora
+/backup_*/
+/_archived_*/
+/snap_*/
+/_backup_blue_icons/
+/long-tone.lrc
+
+# Root-level debug screenshots and dumps
+/*.png
+/_*.xml
+/ui*.xml
+/chk.xml
+/perm.xml
+/swap_ui*.xml
+/nc.xml
+/prefs_dump.xml
+/_*.py
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
