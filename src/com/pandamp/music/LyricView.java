@@ -48,8 +48,24 @@ public class LyricView extends View {
     private float lineHeight, baseTextSize, scrollY, targetScroll, density;
 
     // 时钟只在整分跳变时重绘一次，不随播放帧空转。
-    private static final String[] WEEKDAYS = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+    // v1.9.148：日期行改为全称「2026年12月20日星期日，第51周」风格
+    private static final String[] WEEKDAYS_FULL = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
     private long clockNextMs = 0L;
+    // v1.9.153 A 方案翻页钟：整分跳变时只翻变化位，动画 400ms 后即停，不空转
+    private static final long FLIP_DURATION_MS = 400L;
+    private String clockPrevTime = null;   // 上次显示的时间，检测跳变
+    private long flipStartMs = 0L;         // 0=无动画
+    private int flipIdx = -1;              // 变化字符索引
+    private char flipFrom = '0', flipTo = '0';
+    private Paint flipSlitPaint;           // 中缝细线
+    private final Runnable flipTick = new Runnable() {
+        @Override public void run() {
+            if (flipStartMs == 0L) return;
+            long e = System.currentTimeMillis() - flipStartMs;
+            if (e >= FLIP_DURATION_MS) { flipStartMs = 0L; invalidate(); }
+            else { invalidate(); postOnAnimation(this); }
+        }
+    };
     private final Runnable clockTick = new Runnable() {
         @Override public void run() {
             clockNextMs = 0L;
@@ -75,6 +91,12 @@ public class LyricView extends View {
         karaokePaint.setTextAlign(Paint.Align.LEFT);
         clockPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         clockPaint.setTextAlign(Paint.Align.LEFT);
+        // v1.9.148：截图风格——超粗无衬线；sans-serif-black 不可用时回退 DEFAULT_BOLD
+        android.graphics.Typeface heavy = android.graphics.Typeface.create("sans-serif-black", android.graphics.Typeface.NORMAL);
+        clockPaint.setTypeface(heavy != null ? heavy : android.graphics.Typeface.DEFAULT_BOLD);
+        flipSlitPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        flipSlitPaint.setColor(0x55000000); // 半透明黑中缝，强化翻页识别
+        flipSlitPaint.setStrokeWidth(1.2f * density);
         // 独立软件层：让 onDraw 的 CLEAR 只清本 View 画布，露出下层模糊背景；
         // 否则硬件加速下 CLEAR 会清到窗口 canvas，把下层背景一起抹成黑块。
         setLayerType(View.LAYER_TYPE_SOFTWARE, null);
@@ -257,7 +279,7 @@ public class LyricView extends View {
      * 无歌词时的日期时间：左缘与标题栏共用 x=0，垂直中心承袭信息卡位置。
      * 只在整分跳变时重绘一次，不随播放帧空转。
      */
-    private void drawClock(Canvas canvas, int h) {
+    private void drawClock(Canvas canvas, int w, int h) {
         long now = System.currentTimeMillis();
         if (clockNextMs == 0L || now >= clockNextMs) {
             long delay = 60000L - (now % 60000L);
@@ -267,27 +289,133 @@ public class LyricView extends View {
         }
 
         Calendar cal = Calendar.getInstance();
-        String week = WEEKDAYS[cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY];
-        String date = week + " " + (cal.get(Calendar.MONTH) + 1) + "月"
-                + cal.get(Calendar.DAY_OF_MONTH) + "日";
+        // ISO 周：周一为首、首周至少 4 天 → 2026-12-20 得第 51 周（与用户示例一致）
+        cal.setFirstDayOfWeek(Calendar.MONDAY);
+        cal.setMinimalDaysInFirstWeek(4);
+        String week = WEEKDAYS_FULL[cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY];
+        String date = cal.get(Calendar.YEAR) + "年" + (cal.get(Calendar.MONTH) + 1) + "月"
+                + cal.get(Calendar.DAY_OF_MONTH) + "日" + week + "，第"
+                + cal.get(Calendar.WEEK_OF_YEAR) + "周";
         String time = String.format(Locale.ROOT, "%02d:%02d",
                 cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
+        // v1.9.154：日期行下方增加农历行（农历冬月十二 · 丙午马年）
+        String lunar = LunarCalendar.format(cal);
 
-        float timeSize = 40f * density;
-        float dateSize = 12f * density;
-        float gap = timeSize * 1.32f;
+        // v1.9.147：车机观看距离远，放大时钟两行字号（时间 40→48，日期 12→17）
+        // v1.9.149：时间加一档 48→56；v1.9.150：再加三档 56→80，日期 17 不变
+        float timeSize = 80f * density;
+        float dateSize = 17f * density;
+        float gap = timeSize * 1.32f;   // 仅作块居中基准，保持时间 y1 不变
         float blockH = gap + dateSize;
         float centerY = h * 0.42f;
         float y1 = centerY - blockH * 0.5f + timeSize;
-        float y2 = y1 + gap;
+        // v1.9.151：日期紧贴时间，空一行（一个日期行高）后显示
+        // v1.9.152：间距再调大，空一行半（dateSize * 3.0）
+        float y2 = y1 + dateSize * 3.0f;
 
-        clockPaint.setTypeface(android.graphics.Typeface.DEFAULT);
+        // v1.9.148：字体在 init 里一次性设为超粗体，此处不再重置
         clockPaint.setColor(0xE6FFFFFF);
         clockPaint.setTextSize(timeSize);
-        canvas.drawText(time, 0f, y1, clockPaint);
+
+        // v1.9.153：检测整分跳变，只翻变化的那一位
+        if (clockPrevTime == null) {
+            clockPrevTime = time; // 首次显示：不翻页
+        } else if (!time.equals(clockPrevTime) && flipStartMs == 0L) {
+            int idx = -1;
+            for (int i = 0; i < Math.min(time.length(), clockPrevTime.length()); i++) {
+                if (time.charAt(i) != clockPrevTime.charAt(i)) { idx = i; break; }
+            }
+            if (idx >= 0) {
+                flipIdx = idx;
+                flipFrom = clockPrevTime.charAt(idx);
+                flipTo = time.charAt(idx);
+                clockPrevTime = time;
+                flipStartMs = now;
+                postOnAnimation(flipTick);
+            }
+        }
+
+        float p = 0f;
+        if (flipStartMs > 0L) {
+            long e = now - flipStartMs;
+            if (e >= FLIP_DURATION_MS) { flipStartMs = 0L; }
+            else { p = (float) e / (float) FLIP_DURATION_MS; }
+        }
+        drawTime(canvas, time, y1, timeSize, p);
+
+        float usable = w * 0.94f;
         clockPaint.setColor(0x99FFFFFF);
         clockPaint.setTextSize(dateSize);
+        float dateW = clockPaint.measureText(date);
+        if (dateW > usable) clockPaint.setTextSize(dateSize * usable / dateW); // 长日期防溢出
         canvas.drawText(date, 0f, y2, clockPaint);
+
+        // v1.9.154：农历行，15f，比日期行更淡；紧贴日期下方一行
+        if (!lunar.isEmpty()) {
+            float lunarSize = 15f * density;
+            float y3 = y2 + lunarSize * 1.8f;
+            clockPaint.setColor(0x80FFFFFF);
+            clockPaint.setTextSize(lunarSize);
+            float lunarW = clockPaint.measureText(lunar);
+            if (lunarW > usable) clockPaint.setTextSize(lunarSize * usable / lunarW);
+            canvas.drawText(lunar, 0f, y3, clockPaint);
+        }
+    }
+
+    /**
+     * v1.9.153 翻页钟绘制：逐字符绘制，变化位按 p 做「上半收缩 + 下半展开」伪翻页。
+     * 静态位直接画；翻页位上下半各裁一半，中缝画细线。
+     */
+    private void drawTime(Canvas canvas, String time, float baseline, float size, float p) {
+        float x = 0f;
+        float mid = baseline - size * 0.36f;   // 字符垂直中线（基线以上 0.36 字号）
+        float top = baseline - size * 0.80f;
+        float bottom = baseline + size * 0.20f;
+        for (int i = 0; i < time.length(); i++) {
+            char ch = time.charAt(i);
+            float cw = clockPaint.measureText(String.valueOf(ch));
+            if (i == flipIdx && flipStartMs > 0L && p > 0f && p < 1f) {
+                drawFlipChar(canvas, String.valueOf(flipFrom), String.valueOf(flipTo),
+                        x, cw, baseline, top, mid, bottom, p);
+            } else {
+                canvas.drawText(String.valueOf(ch), x, baseline, clockPaint);
+            }
+            x += cw;
+        }
+    }
+
+    /** 单字符伪翻页：前半程旧字上半收缩，后半程新字下半展开；中缝线常驻。 */
+    private void drawFlipChar(Canvas canvas, String from, String to, float x, float cw,
+                              float baseline, float top, float mid, float bottom, float p) {
+        float right = x + cw;
+        if (p < 0.5f) {
+            float sy = 1f - 2f * p; // 上半 1→0 收缩
+            canvas.save();
+            canvas.clipRect(x, top - 2f, right, mid);
+            canvas.translate(0f, mid);
+            canvas.scale(1f, sy);
+            canvas.translate(0f, -mid);
+            canvas.drawText(from, x, baseline, clockPaint);
+            canvas.restore();
+            canvas.save();
+            canvas.clipRect(x, mid, right, bottom + 2f);
+            canvas.drawText(from, x, baseline, clockPaint);
+            canvas.restore();
+        } else {
+            float sy = (p - 0.5f) * 2f; // 下半 0→1 展开
+            canvas.save();
+            canvas.clipRect(x, top - 2f, right, mid);
+            canvas.drawText(to, x, baseline, clockPaint);
+            canvas.restore();
+            canvas.save();
+            canvas.clipRect(x, mid, right, bottom + 2f);
+            canvas.translate(0f, mid);
+            canvas.scale(1f, sy);
+            canvas.translate(0f, -mid);
+            canvas.drawText(to, x, baseline, clockPaint);
+            canvas.restore();
+        }
+        canvas.drawLine(x, mid, right, mid, flipSlitPaint);
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -306,7 +434,7 @@ public class LyricView extends View {
 
         // v1.9.146 E 方案：无歌词时显示日期时间，左缘与标题栏对齐；有歌词时照常绘制歌词。
         if (!loaded || lines.isEmpty()) {
-            drawClock(canvas, h);
+            drawClock(canvas, w, h);
             return;
         }
 

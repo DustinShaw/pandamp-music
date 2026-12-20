@@ -33,7 +33,8 @@ echo "[3/7] 编译 Java"
   "$PROJ/src/com/pandamp/music/LibraryStore.java" \
   "$PROJ/src/com/pandamp/music/LibraryData.java" \
   "$PROJ/src/com/pandamp/music/MediaLibraryView.java" \
-  "$PROJ/src/com/pandamp/music/TreeSongScanner.java"
+  "$PROJ/src/com/pandamp/music/TreeSongScanner.java" \
+  "$PROJ/src/com/pandamp/music/LunarCalendar.java"
 
 echo "[4/7] 生成 DEX"
 find "$PROJ/classes" -name '*.class' > "$PROJ/classlist.txt"

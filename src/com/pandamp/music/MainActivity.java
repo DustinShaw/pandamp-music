@@ -162,26 +162,30 @@ public class MainActivity extends Activity {
 
     // ============ 交互界面空闲自动返回播放主界面 ============
     private static final long IDLE_BACK_MS = 10_000L;
+    /** v1.9.147：媒体库无操作 60s 自动返回播放页；drawer/menu 仍维持 10s */
+    private static final long IDLE_BACK_LIB_MS = 60_000L;
     private boolean userImporting = false; // 用户主动导入目录中（含 SAF 目录选择器），豁免空闲返回
-    /** v1.9.141：媒体库不再自动返回（车机频繁误返）；到点只收 drawer/menu，播放主界面不触发 */
+    /** v1.9.147：媒体库纳入空闲返回（60s）；drawer/menu 仍 10s；播放主界面不触发 */
     private final Runnable idleBack = new Runnable() {
         @Override public void run() {
             if (isFinishing()) return;
             // 导入中（含进度弹窗最短展示的收尾）：顺延，不返回
             if (userImporting || (scanProgressDialog != null && scanProgressDialog.isShowing())) {
-                handler.postDelayed(this, IDLE_BACK_MS);
+                handler.postDelayed(this, libraryOpen ? IDLE_BACK_LIB_MS : IDLE_BACK_MS);
                 return;
             }
-            if (!menuOpen && !drawerOpen) return; // 媒体库不再纳入；播放主界面也不触发
+            if (!libraryOpen && !menuOpen && !drawerOpen) return;
+            if (libraryOpen) closeLibrary();
             if (drawerOpen) closeDrawer();
             if (menuOpen) closeMenu();
         }
     };
-    /** 重新排程空闲计时；仅 drawer/menu 打开且非导入中时启动，媒体库不排程 */
+    /** 重新排程空闲计时；媒体库 60s、drawer/menu 10s，导入中不排程。任何交互经 onUserInteraction 重置 */
     private void armIdleBack() {
         handler.removeCallbacks(idleBack);
-        if (!userImporting && (menuOpen || drawerOpen))
-            handler.postDelayed(idleBack, IDLE_BACK_MS);
+        if (userImporting) return;
+        if (libraryOpen) handler.postDelayed(idleBack, IDLE_BACK_LIB_MS);
+        else if (menuOpen || drawerOpen) handler.postDelayed(idleBack, IDLE_BACK_MS);
     }
     private void disarmIdleBack() { handler.removeCallbacks(idleBack); }
 
@@ -998,9 +1002,18 @@ public class MainActivity extends Activity {
                     @Override public void run() {
                         dismissScanProgress(); // 完成即关闭；若显示不足 700ms 会延时关闭（见方法内）
                         scanInFlight = false;
-                        userImporting = false; // 导入完成：若仍停在交互界面，10 秒后自动回播放页
+                        userImporting = false; // 导入完成：若仍停在交互界面，按空闲计时自动回播放页
                         armIdleBack();
                         applyScanResult(fresh, autoPlayFirst, keep, epoch);
+                        // v1.9.147：仅用户主动扫描（showProgress=true）完成后，返回播放页并开始随机播放；
+                        // 后台定时/变化扫描（showProgress=false）不触发，避免打断当前播放。
+                        if (showProgress && !songs.isEmpty()) {
+                            if (libraryOpen) closeLibrary();
+                            if (drawerOpen) closeDrawer();
+                            if (menuOpen) closeMenu();
+                            forceShuffleMode();
+                            play((int) (Math.random() * songs.size()));
+                        }
                         if (pendingRescan) {
                             pendingRescan = false;
                             startScan(false);
