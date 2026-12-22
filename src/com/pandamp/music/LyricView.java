@@ -48,7 +48,7 @@ public class LyricView extends View {
     private float lineHeight, baseTextSize, scrollY, targetScroll, density;
 
     // 时钟只在整分跳变时重绘一次，不随播放帧空转。
-    // v1.9.148：日期行改为全称「2026年12月20日星期日，第51周」风格
+    // v1.9.157：公历行格式为「2026-12-22 · Week 52 · 星期二」，节假日增补在行末尾
     private static final String[] WEEKDAYS_FULL = {"星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"};
     private long clockNextMs = 0L;
     // v1.9.153 A 方案翻页钟：整分跳变时只翻变化位，动画 400ms 后即停，不空转
@@ -293,13 +293,18 @@ public class LyricView extends View {
         cal.setFirstDayOfWeek(Calendar.MONDAY);
         cal.setMinimalDaysInFirstWeek(4);
         String week = WEEKDAYS_FULL[cal.get(Calendar.DAY_OF_WEEK) - Calendar.SUNDAY];
-        String date = cal.get(Calendar.YEAR) + "年" + (cal.get(Calendar.MONTH) + 1) + "月"
-                + cal.get(Calendar.DAY_OF_MONTH) + "日" + week + "，第"
-                + cal.get(Calendar.WEEK_OF_YEAR) + "周";
+        String date = cal.get(Calendar.YEAR) + "-" + (cal.get(Calendar.MONTH) + 1) + "-"
+                + cal.get(Calendar.DAY_OF_MONTH) + " · Week " + cal.get(Calendar.WEEK_OF_YEAR)
+                + " · " + week;
         String time = String.format(Locale.ROOT, "%02d:%02d",
                 cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
-        // v1.9.154：日期行下方增加农历行（农历冬月十二 · 丙午马年）
+        // v1.9.155：公历节假日直接增补在公历行末尾。
+        String publicHoliday = LunarCalendar.publicHoliday(cal);
+        if (!publicHoliday.isEmpty()) date += " · " + publicHoliday;
+        // v1.9.155：农历行改为「丙午马年 · 冬月十二」，末尾增补农历节日与节气，同名去重。
         String lunar = LunarCalendar.format(cal);
+        String lunarExtras = LunarCalendar.lunarExtras(cal);
+        if (!lunarExtras.isEmpty()) lunar += " · " + lunarExtras;
 
         // v1.9.147：车机观看距离远，放大时钟两行字号（时间 40→48，日期 12→17）
         // v1.9.149：时间加一档 48→56；v1.9.150：再加三档 56→80，日期 17 不变

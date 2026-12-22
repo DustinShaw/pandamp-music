@@ -1,12 +1,15 @@
 package com.pandamp.music;
 
 import java.util.Calendar;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.TimeZone;
 
 /**
  * 公历转农历（1900-2100），零依赖、纯本地计算。
  * 数据表 lunarInfo 为经典位编码：bit0-3 闰月月份(0=无闰)，bit16 闰月天数(0=29/1=30)，
  * bit15..bit4 正月到腊月大小月(1=30/0=29)。
- * 输出格式：农历冬月十二 · 丙午马年（月名用「冬月/腊月」，年用干支+生肖）。
+ * 显示格式：丙午马年 · 冬月十二；另提供公历固定节假日、农历节日与二十四节气。
  */
 final class LunarCalendar {
     private static final int[] LUNAR_INFO = {
@@ -39,6 +42,26 @@ final class LunarCalendar {
     private static final String[] ZHI = {"子", "丑", "寅", "卯", "辰", "巳", "午", "未", "申", "酉", "戌", "亥"};
     private static final String[] ZODIAC = {"鼠", "牛", "虎", "兔", "龙", "蛇", "马", "羊", "猴", "鸡", "狗", "猪"};
 
+    private static final String[] SOLAR_TERMS = {
+            "小寒", "大寒", "立春", "雨水", "惊蛰", "春分", "清明", "谷雨",
+            "立夏", "小满", "芒种", "夏至", "小暑", "大暑", "立秋", "处暑",
+            "白露", "秋分", "寒露", "霜降", "立冬", "小雪", "大雪", "冬至"
+    };
+    // 1900-01-06 02:05 UTC 起，各节气相对分钟偏移（经典 24 节气近似表，1900-2100）。
+    private static final int[] SOLAR_TERM_MINUTES = {
+            0, 21208, 42467, 63836, 85337, 107014, 128867, 150921,
+            173149, 195551, 218072, 240693, 263343, 285988, 308563, 331033,
+            353350, 375494, 397447, 419210, 440795, 462224, 483532, 504758
+    };
+    private static final double TROPICAL_YEAR_MS = 31556925974.7d;
+
+    private static final class LunarDate {
+        int year;
+        int month;
+        int day;
+        boolean leap;
+    }
+
     private LunarCalendar() {}
 
     private static int daysFromCivil(int y, int m, int d) {
@@ -50,10 +73,98 @@ final class LunarCalendar {
         return era * 146097 + doe - 719468;
     }
 
-    /** 返回「农历冬月十二 · 丙午马年」；超出 1900-2100 返回空串 */
+    /** 返回「丙午马年 · 冬月十二」；超出 1900-2100 返回空串 */
     static String format(Calendar cal) {
+        LunarDate d = fromSolar(cal);
+        if (d == null) return "";
+        int gan = (d.year - 4) % 10;
+        int zhi = (d.year - 4) % 12;
+        return GAN[gan] + ZHI[zhi] + ZODIAC[zhi] + "年 · "
+                + (d.leap ? "闰" : "") + MONTHS[d.month] + "月" + dayName(d.day);
+    }
+
+    /** 公历固定节假日：元旦、劳动节、国庆节。 */
+    static String publicHoliday(Calendar cal) {
+        int month = cal.get(Calendar.MONTH) + 1;
+        int day = cal.get(Calendar.DAY_OF_MONTH);
+        if (month == 1 && day == 1) return "元旦";
+        if (month == 5 && day == 1) return "劳动节";
+        if (month == 10 && day == 1) return "国庆节";
+        return "";
+    }
+
+    /** 农历节日在前、节气在后；同名只保留一个。 */
+    static String lunarExtras(Calendar cal) {
+        LunarDate d = fromSolar(cal);
+        if (d == null) return "";
+        Set<String> items = new LinkedHashSet<>();
+        String festival = lunarFestival(d);
+        if (!festival.isEmpty()) items.add(festival);
+        String term = solarTerm(cal);
+        // 冬至、清明兼具传统节日与节气属性，先按节日加入，后面节气自动去重。
+        if ("冬至".equals(term) || "清明".equals(term)) items.add(term);
+        if (!term.isEmpty()) items.add(term);
+        return join(items);
+    }
+
+    private static String lunarFestival(LunarDate d) {
+        if (d.leap) return "";
+        int key = d.month * 100 + d.day;
+        switch (key) {
+            case 101: return "春节";
+            case 115: return "元宵节";
+            case 202: return "龙抬头";
+            case 505: return "端午节";
+            case 707: return "七夕节";
+            case 715: return "中元节";
+            case 815: return "中秋节";
+            case 909: return "重阳节";
+            case 1010: return "寒衣节";
+            case 1015: return "下元节";
+            case 1208: return "腊八节";
+            case 1223: return "小年";
+            default:
+                if (d.month == 12 && d.day == monthDays(d.year, 12)) return "除夕";
+                return "";
+        }
+    }
+
+    /** 返回当天节气名；不是节气日返回空串。 */
+    static String solarTerm(Calendar cal) {
+        int year = cal.get(Calendar.YEAR);
+        if (year < 1900 || year > 2100) return "";
+        Calendar base = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        base.clear();
+        base.set(1900, Calendar.JANUARY, 6, 2, 5, 0);
+        long baseMs = base.getTimeInMillis();
+        int month = cal.get(Calendar.MONTH);
+        int day = cal.get(Calendar.DAY_OF_MONTH);
+        for (int i = 0; i < SOLAR_TERMS.length; i++) {
+            long at = baseMs + (long) (TROPICAL_YEAR_MS * (year - 1900))
+                    + SOLAR_TERM_MINUTES[i] * 60000L;
+            Calendar term = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+            term.setTimeInMillis(at);
+            if (term.get(Calendar.YEAR) == year
+                    && term.get(Calendar.MONTH) == month
+                    && term.get(Calendar.DAY_OF_MONTH) == day) {
+                return SOLAR_TERMS[i];
+            }
+        }
+        return "";
+    }
+
+    private static String join(Set<String> items) {
+        StringBuilder sb = new StringBuilder();
+        for (String item : items) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(item);
+        }
+        return sb.toString();
+    }
+
+    private static LunarDate fromSolar(Calendar cal) {
         int sy = cal.get(Calendar.YEAR);
-        if (sy < 1900 || sy > 2100) return "";
+        if (sy < 1900 || sy > 2100) return null;
         long days = daysFromCivil(sy, cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH))
                 - daysFromCivil(1900, 1, 31);
 
@@ -63,7 +174,7 @@ final class LunarCalendar {
             if (days < yd) break;
             days -= yd;
         }
-        if (y > 2100) return "";
+        if (y > 2100) return null;
 
         int leap = leapMonth(y);
         int month = 1;
@@ -82,10 +193,12 @@ final class LunarCalendar {
         int lunarDay = (int) days + 1;
         if (month > 12) { month = 12; lunarDay = 30; }
 
-        int gan = (y - 4) % 10;
-        int zhi = (y - 4) % 12;
-        return "农历" + (isLeap ? "闰" : "") + MONTHS[month] + "月" + dayName(lunarDay)
-                + " · " + GAN[gan] + ZHI[zhi] + ZODIAC[zhi] + "年";
+        LunarDate d = new LunarDate();
+        d.year = y;
+        d.month = month;
+        d.day = lunarDay;
+        d.leap = isLeap;
+        return d;
     }
 
     private static String dayName(int d) {
