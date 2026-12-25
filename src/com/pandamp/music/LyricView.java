@@ -299,12 +299,26 @@ public class LyricView extends View {
         String time = String.format(Locale.ROOT, "%02d:%02d",
                 cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
         // v1.9.155：公历节假日直接增补在公历行末尾。
+        // v1.9.158：当天无节假日时，改为追加「N天后X」。
         String publicHoliday = LunarCalendar.publicHoliday(cal);
-        if (!publicHoliday.isEmpty()) date += " · " + publicHoliday;
+        if (!publicHoliday.isEmpty()) {
+            date += " · " + publicHoliday;
+        } else {
+            int[] days = new int[1];
+            String next = LunarCalendar.nextPublicHoliday(cal, days);
+            if (!next.isEmpty()) date += " · " + days[0] + "天后" + next;
+        }
         // v1.9.155：农历行改为「丙午马年 · 冬月十二」，末尾增补农历节日与节气，同名去重。
+        // v1.9.158：当天无农历节日/节气时，改为追加「N天后X」。
         String lunar = LunarCalendar.format(cal);
         String lunarExtras = LunarCalendar.lunarExtras(cal);
-        if (!lunarExtras.isEmpty()) lunar += " · " + lunarExtras;
+        if (!lunarExtras.isEmpty()) {
+            lunar += " · " + lunarExtras;
+        } else {
+            int[] days = new int[1];
+            String next = LunarCalendar.nextLunarExtra(cal, days);
+            if (!next.isEmpty()) lunar += " · " + days[0] + "天后" + next;
+        }
 
         // v1.9.147：车机观看距离远，放大时钟两行字号（时间 40→48，日期 12→17）
         // v1.9.149：时间加一档 48→56；v1.9.150：再加三档 56→80，日期 17 不变

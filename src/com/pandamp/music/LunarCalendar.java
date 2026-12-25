@@ -9,7 +9,8 @@ import java.util.TimeZone;
  * 公历转农历（1900-2100），零依赖、纯本地计算。
  * 数据表 lunarInfo 为经典位编码：bit0-3 闰月月份(0=无闰)，bit16 闰月天数(0=29/1=30)，
  * bit15..bit4 正月到腊月大小月(1=30/0=29)。
- * 显示格式：丙午马年 · 冬月十二；另提供公历固定节假日、农历节日与二十四节气。
+ * 显示格式：丙午马年 · 冬月十二；另提供公历固定节假日、农历节日与二十四节气，
+ * 以及下一个公历节假日 / 农历节日或节气的天数倒计时。
  */
 final class LunarCalendar {
     private static final int[] LUNAR_INFO = {
@@ -106,6 +107,56 @@ final class LunarCalendar {
         if (!term.isEmpty()) items.add(term);
         return join(items);
     }
+
+    /** 下一个公历节假日（严格晚于 cal 当天），天数写入 outDays[0]；无则空串 */
+    static String nextPublicHoliday(Calendar cal, int[] outDays) {
+        int y = cal.get(Calendar.YEAR);
+        int m = cal.get(Calendar.MONTH) + 1;
+        int d = cal.get(Calendar.DAY_OF_MONTH);
+        long today = daysFromCivil(y, m, d);
+        long best = Long.MAX_VALUE;
+        String name = "";
+        for (int yy = y; yy <= y + 1; yy++) {
+            for (int i = 0; i < PUBLIC_HOLIDAY_DAYS.length; i++) {
+                int[] md = PUBLIC_HOLIDAY_DAYS[i];
+                long at = daysFromCivil(yy, md[0], md[1]);
+                if (at > today && at < best) {
+                    best = at;
+                    name = PUBLIC_HOLIDAY_NAMES[i];
+                }
+            }
+        }
+        if (name.isEmpty()) return "";
+        outDays[0] = (int) (best - today);
+        return name;
+    }
+
+    /** 下一个农历节日/节气（严格晚于 cal 当天），天数写入 outDays[0]；无则空串 */
+    static String nextLunarExtra(Calendar cal, int[] outDays) {
+        int y = cal.get(Calendar.YEAR);
+        int m = cal.get(Calendar.MONTH) + 1;
+        int d = cal.get(Calendar.DAY_OF_MONTH);
+        Calendar t = dayAt(y, m, d);
+        for (int i = 1; i <= 400; i++) {
+            t.add(Calendar.DAY_OF_MONTH, 1);
+            String extras = lunarExtras(t);
+            if (!extras.isEmpty()) {
+                outDays[0] = i;
+                return extras;
+            }
+        }
+        return "";
+    }
+
+    private static Calendar dayAt(int y, int m, int d) {
+        Calendar c = Calendar.getInstance();
+        c.clear();
+        c.set(y, m - 1, d);
+        return c;
+    }
+
+    private static final int[][] PUBLIC_HOLIDAY_DAYS = {{1, 1}, {5, 1}, {10, 1}};
+    private static final String[] PUBLIC_HOLIDAY_NAMES = {"元旦", "劳动节", "国庆节"};
 
     private static String lunarFestival(LunarDate d) {
         if (d.leap) return "";
