@@ -88,6 +88,7 @@ public class CircleCoverView extends View {
     private float progressPerMs = 0f;     // 每毫秒进度增量 = 1/时长
     private float rotation = 0f;
     private boolean spinning = false;
+    private boolean progressLocked = false; // v1.9.159：手势快进/快退预览期间冻结自动推进，按目标进度即时旋转
     private long lastTick = 0L;
     private final int accent = 0xFFFFF4DC; // 奶油白：与控制栏图标同一暖色体系
     private final Runnable spinTick = new Runnable() {
@@ -96,16 +97,18 @@ public class CircleCoverView extends View {
             long now = SystemClock.uptimeMillis();
             if (lastTick > 0L) {
                 long dt = now - lastTick;
-                // 转速由曲目长度决定：每首歌刚好转一周（进度 0→1 对应 0°→360°）
-                rotation = 360f * displayProgress;
-                // 进度按墙钟匀速推进，不直接跟随 getCurrentPosition 的跳变
-                if (progressPerMs > 0f) {
-                    displayProgress += dt * progressPerMs;
-                    float diff = progress - displayProgress;
-                    // 缓慢跟随目标消除长期漂移，但不引入 150ms 采样的进退抖动
-                    if (Math.abs(diff) > 0.0005f) displayProgress += diff * 0.01f;
-                    if (displayProgress < 0f) displayProgress = 0f;
-                    if (displayProgress > 1f) displayProgress = 1f;
+                if (!progressLocked) {
+                    // 转速由曲目长度决定：每首歌刚好转一周（进度 0→1 对应 0°→360°）
+                    rotation = 360f * displayProgress;
+                    // 进度按墙钟匀速推进，不直接跟随 getCurrentPosition 的跳变
+                    if (progressPerMs > 0f) {
+                        displayProgress += dt * progressPerMs;
+                        float diff = progress - displayProgress;
+                        // 缓慢跟随目标消除长期漂移，但不引入 150ms 采样的进退抖动
+                        if (Math.abs(diff) > 0.0005f) displayProgress += diff * 0.01f;
+                        if (displayProgress < 0f) displayProgress = 0f;
+                        if (displayProgress > 1f) displayProgress = 1f;
+                    }
                 }
                 // 轴孔脉冲：取低频段能量，缓慢跟随；暂停时本回调停止，能量自然定格
                 if (spectrum != null) {
@@ -246,12 +249,29 @@ public class CircleCoverView extends View {
     }
 
     public void setProgress(float p) {
+        progressLocked = false; // 常规进度更新（含切歌/恢复）解除手势预览锁定
         progress = Math.max(0f, Math.min(1f, p));
         // 只在切歌/跳播等大偏差时瞬时对齐；小抖动交给匀速扫描吸收
         if (Math.abs(progress - displayProgress) > SNAP_THRESHOLD) {
             displayProgress = progress;
+            rotation = 360f * displayProgress;
         }
         invalidate();
+    }
+
+    /** v1.9.159：手势快进/快退预览，立刻把唱片转到目标进度并锁定角度（暂停时也生效） */
+    public void setProgressImmediate(float p) {
+        progressLocked = true;
+        progress = Math.max(0f, Math.min(1f, p));
+        displayProgress = progress;
+        rotation = 360f * displayProgress;
+        invalidate();
+    }
+
+    /** v1.9.159：松手提交 seek 后恢复常规进度跟随 */
+    public void resumeProgress() {
+        progressLocked = false;
+        lastTick = 0L;
     }
 
     /**

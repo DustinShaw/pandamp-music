@@ -10,8 +10,12 @@ import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
+import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.media.MediaMetadata;
@@ -22,6 +26,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.DocumentsContract;
 import android.util.Log;
@@ -118,6 +123,16 @@ public class MainActivity extends Activity {
     private Integer libraryPendingBase = null; // 媒体库懒加载未构造时暂存的封面主色
     private LibraryStore store;
     private boolean menuOpen = false, drawerOpen = false, libraryOpen = false;
+
+    // ============ v1.9.159：主界面横滑快进/快退 ============
+    private static final long SEEK_FULL_SWIPE_MS = 60_000L; // 整屏宽度对应 60 秒
+    private static final float SEEK_SLOP_DP = 24f;          // 小于该位移仍视为点击
+    private SeekHudView seekHud;
+    private boolean seekCandidate = false;   // 已按下，尚未判定方向
+    private boolean seekDragging = false;    // 已进入横滑预览
+    private float seekDownX, seekDownY;
+    private int seekStartPos = 0, seekDuration = 0, seekTargetPos = 0;
+    private long seekSettleUntil = 0L;       // 松手 seekTo 后的短暂静默期，避免唱片被旧进度拉回
 
     // 冷启动异步化状态
     private boolean playbackStarted = false;   // 用户或自动播放已真正发起过播放
@@ -239,9 +254,14 @@ public class MainActivity extends Activity {
             if (player != null && playing && current >= 0) {
                 int pos = 0, dur = 0;
                 try { pos = player.getCurrentPosition(); dur = player.getDuration(); } catch (Exception ignored) {}
-                if (dur > 0) circleCover.setProgress((float) pos / dur);
-                lyricView.updateTime(pos);
-                setTimeText(pos, dur);
+                // v1.9.159：手势预览期间由拖动接管唱片角度与歌词/时间；松手后留出短暂静默期等 seek 生效
+                if (!seekDragging) {
+                    if (dur > 0 && SystemClock.uptimeMillis() >= seekSettleUntil) {
+                        circleCover.setProgress((float) pos / dur);
+                    }
+                    lyricView.updateTime(pos);
+                    setTimeText(pos, dur);
+                }
                 // 每变化 3 秒保存一次进度：任何中断/杀进程后最多丢失 3 秒
                 if (current >= 0 && Math.abs(pos - lastSavedPos) >= 3000) {
                     saveNowPlaying(songs.get(current), pos);
@@ -631,6 +651,20 @@ public class MainActivity extends Activity {
         pullMenu.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { closeMenu(); }
         });
+
+        // v1.9.159：横滑快进/快退浮层，位于底部控制栏上方；不可点击，避免干扰触摸分发
+        seekHud = new SeekHudView(this);
+        int hudW = Math.max(px(420), wp(0.42f));
+        int hudH = Math.max(px(96), hp(0.15f));
+        RelativeLayout.LayoutParams hudLp = new RelativeLayout.LayoutParams(hudW, hudH);
+        hudLp.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
+        hudLp.addRule(RelativeLayout.CENTER_HORIZONTAL);
+        hudLp.bottomMargin = hp(0.16f);
+        seekHud.setLayoutParams(hudLp);
+        seekHud.setVisibility(View.GONE);
+        seekHud.setClickable(false);
+        seekHud.setFocusable(false);
+        root.addView(seekHud);
 
         // 8/9) 抽屉与媒体库懒加载（第一次打开时才构造），冷启动少建两棵隐藏 View 树
 
@@ -1428,6 +1462,8 @@ public class MainActivity extends Activity {
     /** recordHistory=false 用于从随机历史回退，避免刚弹栈的曲子又被压回去 */
     private void play(int idx, boolean recordHistory) {
         if (idx < 0 || idx >= songs.size()) return;
+        cancelSeekGesture(true); // 切歌/自动跳曲时终止在途手势预览
+        seekSettleUntil = 0L;
         if (recordHistory && current >= 0 && current != idx) {
             shuffleHistory.add(current);
             if (shuffleHistory.size() > 200) shuffleHistory.remove(0);
@@ -1920,18 +1956,150 @@ public class MainActivity extends Activity {
         armIdleBack();
     }
 
-    /** 抽屉"失焦"处理：触摸/点击抽屉以外区域，或窗口失去焦点时自动收起 */
+    /** 抽屉"失焦"处理：触摸/点击抽屉以外区域，或窗口失去焦点时自动收起；并处理横滑快进/快退（v1.9.159） */
     @Override public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (drawerOpen && ev.getAction() == MotionEvent.ACTION_DOWN) {
-            float x = ev.getRawX(), y = ev.getRawY();
-            int[] loc = new int[2];
-            PlaylistDrawer d = drawer();
-            d.getLocationOnScreen(loc);
-            boolean inDrawer = x >= loc[0] && x <= loc[0] + d.getWidth()
-                    && y >= loc[1] && y <= loc[1] + d.getHeight();
-            if (!inDrawer) closeDrawer();
+        final int action = ev.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            boolean overlayOpen = drawerOpen || menuOpen || libraryOpen;
+            if (drawerOpen) {
+                float x = ev.getRawX(), y = ev.getRawY();
+                int[] loc = new int[2];
+                PlaylistDrawer d = drawer();
+                d.getLocationOnScreen(loc);
+                boolean inDrawer = x >= loc[0] && x <= loc[0] + d.getWidth()
+                        && y >= loc[1] && y <= loc[1] + d.getHeight();
+                if (!inDrawer) closeDrawer();
+            }
+            seekCandidate = false;
+            seekDragging = false;
+            if (!overlayOpen) beginSeekCandidate(ev);
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (seekDragging) { cancelSeekGesture(true); return true; }
+            seekCandidate = false;
+        } else if (action == MotionEvent.ACTION_MOVE && seekCandidate) {
+            float dx = ev.getRawX() - seekDownX;
+            float dy = ev.getRawY() - seekDownY;
+            if (!seekDragging) {
+                float slop = SEEK_SLOP_DP * dp;
+                if (dx * dx + dy * dy < slop * slop) return super.dispatchTouchEvent(ev);
+                if (Math.abs(dx) > Math.abs(dy)) {
+                    beginSeekDrag(ev);
+                    return true;
+                }
+                seekCandidate = false; // 竖向滑动：放弃手势，交给原有逻辑
+                return super.dispatchTouchEvent(ev);
+            }
+            updateSeekPreview(ev.getRawX());
+            return true;
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (seekDragging) {
+                if (action == MotionEvent.ACTION_UP) finishSeekGesture();
+                else cancelSeekGesture(true);
+                return true;
+            }
+            seekCandidate = false;
         }
         return super.dispatchTouchEvent(ev);
+    }
+
+    // ============ v1.9.159：主界面横滑快进/快退实现 ============
+    private boolean hitView(View v, float rawX, float rawY) {
+        if (v == null || v.getVisibility() != View.VISIBLE || v.getWidth() <= 0) return false;
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        return rawX >= loc[0] && rawX <= loc[0] + v.getWidth()
+                && rawY >= loc[1] && rawY <= loc[1] + v.getHeight();
+    }
+
+    private void beginSeekCandidate(MotionEvent ev) {
+        seekCandidate = false;
+        if (drawerOpen || menuOpen || libraryOpen || userImporting) return;
+        if (scanProgressDialog != null && scanProgressDialog.isShowing()) return;
+        if (player == null || current < 0) return;
+        float x = ev.getRawX(), y = ev.getRawY();
+        if (hitView(controlBar, x, y) || hitView(btnDown, x, y)) return; // 控件区域不触发手势
+        int pos, dur;
+        try { pos = player.getCurrentPosition(); dur = player.getDuration(); } catch (Exception e) { return; }
+        if (dur <= 0 || pos < 0) return; // 未就绪/时长未知不触发
+        if (pos > dur) pos = dur;
+        seekStartPos = pos;
+        seekTargetPos = pos;
+        seekDuration = dur;
+        seekDownX = x;
+        seekDownY = y;
+        seekCandidate = true;
+    }
+
+    private void beginSeekDrag(MotionEvent ev) {
+        seekDragging = true;
+        // 子控件已收到 DOWN：补发 CANCEL，避免抬手时误触发点击
+        MotionEvent cancel = MotionEvent.obtain(ev);
+        cancel.setAction(MotionEvent.ACTION_CANCEL);
+        super.dispatchTouchEvent(cancel);
+        cancel.recycle();
+        showSeekHud();
+        updateSeekPreview(ev.getRawX());
+    }
+
+    private void updateSeekPreview(float rawX) {
+        if (seekDuration <= 0) return;
+        float dx = rawX - seekDownX;
+        long delta = (long) ((dx / (float) Math.max(1, W)) * SEEK_FULL_SWIPE_MS);
+        int target = seekStartPos + (int) delta;
+        if (target < 0) target = 0;
+        if (target > seekDuration) target = seekDuration;
+        seekTargetPos = target;
+        if (circleCover != null) circleCover.setProgressImmediate((float) target / seekDuration);
+        if (seekHud != null) seekHud.update(target - seekStartPos, target, seekDuration);
+    }
+
+    private void finishSeekGesture() {
+        int target = seekTargetPos, dur = seekDuration;
+        seekCandidate = false;
+        seekDragging = false;
+        boolean seeked = false;
+        if (player != null && dur > 0) {
+            try { player.seekTo(target); seeked = true; } catch (Exception ignored) { }
+        }
+        if (seeked) seekSettleUntil = SystemClock.uptimeMillis() + 350L;
+        if (circleCover != null && dur > 0) {
+            circleCover.setProgressImmediate((float) target / dur);
+            circleCover.resumeProgress();
+        }
+        hideSeekHud();
+        if (lyricView != null) lyricView.updateTime(target);
+        setTimeText(target, dur);
+    }
+
+    /** 取消在途手势：restore=true 时把唱片/进度恢复到手势前位置 */
+    private void cancelSeekGesture(boolean restore) {
+        boolean wasDragging = seekDragging;
+        int start = seekStartPos, dur = seekDuration;
+        seekCandidate = false;
+        seekDragging = false;
+        if (!wasDragging) return;
+        if (restore && circleCover != null && dur > 0) {
+            circleCover.setProgressImmediate((float) start / dur);
+            circleCover.resumeProgress();
+        }
+        hideSeekHud();
+    }
+
+    private void showSeekHud() {
+        if (seekHud == null) return;
+        seekHud.animate().cancel();
+        seekHud.setAlpha(1f);
+        seekHud.setVisibility(View.VISIBLE);
+    }
+
+    private void hideSeekHud() {
+        if (seekHud == null) return;
+        seekHud.animate().cancel();
+        seekHud.animate().alpha(0f).setDuration(180L).withEndAction(new Runnable() {
+            @Override public void run() {
+                if (seekHud != null && !seekDragging) seekHud.setVisibility(View.GONE);
+            }
+        }).start();
     }
 
     @Override public void onWindowFocusChanged(boolean hasFocus) {
@@ -2048,6 +2216,7 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        cancelSeekGesture(true); // 退后台/来电/弹窗打断时取消手势预览
         // 退到后台/被中断时立即落盘当前曲目与进度（apply 异步但不阻塞，进程存活期内即写即持久）
         if (current >= 0 && current < songs.size() && player != null) {
             try { saveNowPlaying(songs.get(current), player.getCurrentPosition()); }
@@ -2078,6 +2247,102 @@ public class MainActivity extends Activity {
         if (mediaSession != null) { mediaSession.setActive(false); mediaSession.release(); }
         if (player != null) { try { player.stop(); } catch (Exception ignored) {} player.release(); }
         super.onDestroy();
+    }
+
+    /** v1.9.159：横滑快进/快退浮层（圆角深色卡片 + 双箭头 + 主文案 + 目标时间） */
+    private class SeekHudView extends View {
+        private final Paint bgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint fgPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final Path triPath = new Path();
+        private final float density;
+        private String mainText = "";
+        private String subText = "";
+        private boolean forward = true;
+
+        SeekHudView(MainActivity c) {
+            super(c);
+            density = c.dp;
+            bgPaint.setColor(0xD60C0E16);
+            bgPaint.setStyle(Paint.Style.FILL);
+        }
+
+        void update(int deltaMs, int targetMs, int durMs) {
+            forward = deltaMs >= 0;
+            int sec = Math.max(0, Math.round(Math.abs(deltaMs) / 1000f));
+            mainText = (forward ? "快进 +" : "快退 -") + sec + "s";
+            subText = "目标 " + MainActivity.fmt(targetMs) + "  /  " + MainActivity.fmt(durMs);
+            invalidate();
+        }
+
+        private void drawTri(Canvas c, float cx, float cy, float t, boolean right) {
+            triPath.reset();
+            float hw = t * 0.42f, hh = t * 0.5f;
+            if (right) {
+                triPath.moveTo(cx - hw, cy - hh);
+                triPath.lineTo(cx - hw, cy + hh);
+                triPath.lineTo(cx + hw, cy);
+            } else {
+                triPath.moveTo(cx + hw, cy - hh);
+                triPath.lineTo(cx + hw, cy + hh);
+                triPath.lineTo(cx - hw, cy);
+            }
+            triPath.close();
+            c.drawPath(triPath, fgPaint);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            float w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float r = h * 0.24f;
+            rect.set(0f, 0f, w, h);
+            canvas.drawRoundRect(rect, r, r, bgPaint);
+
+            // 细描边
+            fgPaint.setStyle(Paint.Style.STROKE);
+            fgPaint.setStrokeWidth(1.5f * density);
+            fgPaint.setColor(0x24FFFFFF);
+            canvas.drawRoundRect(rect, r, r, fgPaint);
+            fgPaint.setStyle(Paint.Style.FILL);
+
+            // 左侧圆形图标底 + 双三角
+            float icx = h * 0.48f, icy = h * 0.5f, ir = h * 0.31f;
+            fgPaint.setColor(0x1AFFFFFF);
+            canvas.drawCircle(icx, icy, ir, fgPaint);
+            fgPaint.setColor(0xF0FFFFFF);
+            float t = h * 0.21f;
+            drawTri(canvas, icx - h * 0.085f, icy, t, forward);
+            drawTri(canvas, icx + h * 0.085f, icy, t, forward);
+
+            // 主文案：快进 +15s / 快退 -10s
+            fgPaint.setTypeface(Typeface.DEFAULT_BOLD);
+            fgPaint.setTextSize(h * 0.30f);
+            fgPaint.setColor(0xF5FFFFFF);
+            canvas.drawText(mainText, h * 0.97f, h * 0.45f, fgPaint);
+
+            // 次文案：目标 01:53  /  03:45
+            fgPaint.setTypeface(Typeface.DEFAULT);
+            fgPaint.setTextSize(h * 0.18f);
+            fgPaint.setColor(0xAFFFFFFF);
+            canvas.drawText(subText, h * 0.97f, h * 0.77f, fgPaint);
+
+            // 右侧方向指示箭头
+            float ax0 = w - h * 1.40f, ax1 = w - h * 0.40f, ay = h * 0.5f;
+            fgPaint.setStyle(Paint.Style.STROKE);
+            fgPaint.setStrokeWidth(Math.max(1.5f * density, h * 0.022f));
+            fgPaint.setStrokeCap(Paint.Cap.ROUND);
+            fgPaint.setColor(0x46FFFFFF);
+            canvas.drawLine(ax0, ay, ax1, ay, fgPaint);
+            float ah = h * 0.10f;
+            if (forward) {
+                canvas.drawLine(ax1, ay, ax1 - ah * 0.7f, ay - ah * 0.55f, fgPaint);
+                canvas.drawLine(ax1, ay, ax1 - ah * 0.7f, ay + ah * 0.55f, fgPaint);
+            } else {
+                canvas.drawLine(ax0, ay, ax0 + ah * 0.7f, ay - ah * 0.55f, fgPaint);
+                canvas.drawLine(ax0, ay, ax0 + ah * 0.7f, ay + ah * 0.55f, fgPaint);
+            }
+            fgPaint.setStyle(Paint.Style.FILL);
+        }
     }
 
 }
