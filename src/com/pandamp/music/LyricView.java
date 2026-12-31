@@ -300,24 +300,50 @@ public class LyricView extends View {
                 cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE));
         // v1.9.155：公历节假日直接增补在公历行末尾。
         // v1.9.158：当天无节假日时，改为追加「N天后X」。
+        // v1.9.160：1 天后改为「明天X」；当天无且昨天有则优先显示「昨天X」。
         String publicHoliday = LunarCalendar.publicHoliday(cal);
         if (!publicHoliday.isEmpty()) {
             date += " · " + publicHoliday;
         } else {
-            int[] days = new int[1];
-            String next = LunarCalendar.nextPublicHoliday(cal, days);
-            if (!next.isEmpty()) date += " · " + days[0] + "天后" + next;
+            Calendar tomorrow = (Calendar) cal.clone();
+            tomorrow.add(Calendar.DAY_OF_MONTH, 1);
+            String tomorrowHoliday = LunarCalendar.publicHoliday(tomorrow);
+            Calendar yesterday = (Calendar) cal.clone();
+            yesterday.add(Calendar.DAY_OF_MONTH, -1);
+            String yesterdayHoliday = LunarCalendar.publicHoliday(yesterday);
+            if (!tomorrowHoliday.isEmpty()) {
+                date += " · 明天" + tomorrowHoliday;
+            } else if (!yesterdayHoliday.isEmpty()) {
+                date += " · 昨天" + yesterdayHoliday;
+            } else {
+                int[] days = new int[1];
+                String next = LunarCalendar.nextPublicHoliday(cal, days);
+                if (!next.isEmpty()) date += " · " + days[0] + "天后" + next;
+            }
         }
         // v1.9.155：农历行改为「丙午马年 · 冬月十二」，末尾增补农历节日与节气，同名去重。
         // v1.9.158：当天无农历节日/节气时，改为追加「N天后X」。
+        // v1.9.160：1 天后改为「明天X」；当天无且昨天有则优先显示「昨天X」。
         String lunar = LunarCalendar.format(cal);
         String lunarExtras = LunarCalendar.lunarExtras(cal);
         if (!lunarExtras.isEmpty()) {
             lunar += " · " + lunarExtras;
         } else {
-            int[] days = new int[1];
-            String next = LunarCalendar.nextLunarExtra(cal, days);
-            if (!next.isEmpty()) lunar += " · " + days[0] + "天后" + next;
+            Calendar tomorrow = (Calendar) cal.clone();
+            tomorrow.add(Calendar.DAY_OF_MONTH, 1);
+            String tomorrowExtras = LunarCalendar.lunarExtras(tomorrow);
+            Calendar yesterday = (Calendar) cal.clone();
+            yesterday.add(Calendar.DAY_OF_MONTH, -1);
+            String yesterdayExtras = LunarCalendar.lunarExtras(yesterday);
+            if (!tomorrowExtras.isEmpty()) {
+                lunar += " · 明天" + tomorrowExtras;
+            } else if (!yesterdayExtras.isEmpty()) {
+                lunar += " · 昨天" + yesterdayExtras;
+            } else {
+                int[] days = new int[1];
+                String next = LunarCalendar.nextLunarExtra(cal, days);
+                if (!next.isEmpty()) lunar += " · " + days[0] + "天后" + next;
+            }
         }
 
         // v1.9.147：车机观看距离远，放大时钟两行字号（时间 40→48，日期 12→17）
